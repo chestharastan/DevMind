@@ -1,0 +1,28 @@
+.aider*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+htmlcov/
+.env
+.env.*
+
+# DevMind project state
+.devmind/
+.ai/
+
+# Editor
+.DS_Store
+.idea/
+.vscode/
