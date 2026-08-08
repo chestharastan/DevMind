@@ -1,0 +1,2 @@
+ollama run qwen3-coder:latest
+# Then press Ctrl+D to exit, then try your request again
