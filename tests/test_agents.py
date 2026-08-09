@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from devmind.agents.developer import Developer
 from devmind.agents.planner import Planner, PlannerError
 from devmind.agents.reviewer import Reviewer
 from devmind.core.task_manager import Task
@@ -28,6 +29,15 @@ class FakeProvider(BaseProvider):
 
     def list_models(self):
         return ["fake-model"]
+
+
+class FakeExecutor:
+    def __init__(self):
+        self.calls = 0
+
+    def execute(self, call):
+        self.calls += 1
+        return {"ok": True}
 
 
 def test_planner_parses_valid_json():
@@ -94,3 +104,17 @@ def test_reviewer_parses_rejected_with_issues():
     result = reviewer.review(task, "summary", "diff")
     assert result.approved is False
     assert "Missing validation" in result.issues
+
+
+def test_developer_retries_on_scalar_json_response():
+    provider = FakeProvider(['"tool"', '"tool"'])
+    executor = FakeExecutor()
+    developer = Developer(provider, executor, max_tool_calls=2)
+    task = Task(id=1, title="T", description="D")
+
+    result = developer.work(task)
+
+    assert result.ok is False
+    assert "Exceeded" in result.error
+    assert provider.calls == 2
+    assert executor.calls == 0

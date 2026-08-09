@@ -24,8 +24,11 @@ class Mode(str, Enum):
 class Config(BaseModel):
     provider: str = "ollama"
     model: str = "qwen3-coder:latest"
-    mode: Mode = Mode.SAFE
+    mode: Mode = Mode.AGENT
     max_task_retries: int = 5
+    llm_timeout_seconds: int = 180
+    model_num_ctx: int = 16384
+    model_num_predict: int = 2048
     debug: bool = False
 
     @property
@@ -77,7 +80,16 @@ class Config(BaseModel):
             try:
                 data = json.loads(config_file.read_text(encoding="utf-8"))
                 # Only override known fields
-                for key in ("provider", "model", "mode", "max_task_retries", "debug"):
+                for key in (
+                    "provider",
+                    "model",
+                    "mode",
+                    "max_task_retries",
+                    "llm_timeout_seconds",
+                    "model_num_ctx",
+                    "model_num_predict",
+                    "debug",
+                ):
                     if key in data:
                         val = data[key]
                         if key == "mode" and isinstance(val, str):
@@ -98,6 +110,9 @@ class Config(BaseModel):
             "model": self.model,
             "mode": self.mode.value,
             "max_task_retries": self.max_task_retries,
+            "llm_timeout_seconds": self.llm_timeout_seconds,
+            "model_num_ctx": self.model_num_ctx,
+            "model_num_predict": self.model_num_predict,
             "debug": self.debug,
         }
         self.config_file.write_text(
@@ -121,3 +136,16 @@ class Config(BaseModel):
     def set_model(self, model: str) -> None:
         self.model = model.strip()
         self.save()
+
+    def set_model_runtime(self, num_ctx: int | None = None, num_predict: int | None = None) -> None:
+        if num_ctx is not None:
+            self.model_num_ctx = int(num_ctx)
+        if num_predict is not None:
+            self.model_num_predict = int(num_predict)
+        self.save()
+
+    def model_options(self) -> dict:
+        return {
+            "num_ctx": self.model_num_ctx,
+            "num_predict": self.model_num_predict,
+        }

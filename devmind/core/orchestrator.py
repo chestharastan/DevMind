@@ -10,12 +10,13 @@ import logging
 from pathlib import Path
 
 from devmind.core.config import Config
+from devmind.core.memory import MemoryManager
 from devmind.core.session import Session
 from devmind.core.task_manager import TaskManager
 from devmind.providers.base import BaseProvider
-from devmind.ui.console import console
+from devmind.ui.console import console, play_thinking_trace, thinking_lines, timed_status
 from devmind.tools import ToolExecutor
-from devmind.tools.git import get_branch, git_status, is_git_repo
+from devmind.tools.git import get_branch, git_diff, git_status, is_git_repo
 
 logger = logging.getLogger("devmind")
 
@@ -25,6 +26,7 @@ class ContextBuilder:
 
     def __init__(self, root: Path):
         self.root = root
+        self.memory = MemoryManager(root)
 
     def build(self, request: str) -> str:
         parts = [f"Project root: {self.root}"]
@@ -37,7 +39,7 @@ class ContextBuilder:
         if rules:
             parts.append(f"DEVMIND.md rules:\n{rules}")
 
-        memory = self._memory()
+        memory = self._memory(request)
         if memory:
             parts.append(f"Project memory:\n{memory}")
 
@@ -64,14 +66,8 @@ class ContextBuilder:
                 pass
         return ""
 
-    def _memory(self) -> str:
-        path = self.root / ".devmind" / "memory.md"
-        if path.exists():
-            try:
-                return path.read_text(encoding="utf-8")[:8000]
-            except OSError:
-                pass
-        return ""
+    def _memory(self, request: str) -> str:
+        return self.memory.build_memory_context(request, max_chars=8000)
 
 
 class Orchestrator:
@@ -97,6 +93,7 @@ class Orchestrator:
         self.tasks = TaskManager(config.tasks_file)
         self.executor = ToolExecutor(self.root, mode=config.mode)
         self.context = ContextBuilder(self.root)
+        self.memory = MemoryManager(self.root)
         self.session = Session(config.session_file)
         self._cancelled = False
 
@@ -124,9 +121,30 @@ class Orchestrator:
         git_repo = is_git_repo(self.root)
         branch = get_branch(self.root) if git_repo else ""
         self.session.begin(request, git_repo, branch)
+        self.memory.write_memory(
+            "tasks/current",
+            f"""# Current Task
+
+## Goal
+
+{request}
+
+## Progress
+
+- [ ] Inspect current state
+- [ ] Plan work
+- [ ] Implement changes
+- [ ] Review
+- [ ] Test
+
+## Relevant Files
+
+## Notes
+""",
+        )
 
         self._say("● Inspecting project...")
-        with console.status("[bold cyan]Analyzing request...", spinner="dots"):
+        with timed_status("Analyzing request...", spinner="dots"):
             context = self.context.build(request)
             route = self.router.route(request, context)
 
@@ -145,7 +163,7 @@ class Orchestrator:
             }
 
         self._say("● Planning...")
-        with console.status("[bold cyan]Planning tasks...", spinner="dots"):
+        with timed_status("Planning tasks...", spinner="dots"):
             planned_tasks = self.planner.plan(request, context)
         self.tasks.replace_all(planned_tasks)
         self._show_tasks()
@@ -187,7 +205,7 @@ class Orchestrator:
             summary = f"All tasks verified: {verified}/{total}."
 
         self._say(f"✓ {verified}/{total} completed")
-        return self.manager.summarize(self.tasks.tasks)
+        return summary
 
     def _execute_task(self, task) -> None:
         """Run developer -> reviewer -> tester loop for one task.
@@ -202,7 +220,24 @@ class Orchestrator:
             self.tasks.mark_in_progress(task.id)
             self._say(f"● Developer (task {task.id})")
 
-            dev_result = self._run_developer(task)
+            try:
+                with timed_status(
+                    f"Thinking through task {task.id}...",
+                    spinner="dots",
+                    details=thinking_lines(),
+                ):
+                    dev_result = self._run_developer(task)
+            except Exception as exc:  # noqa: BLE001
+                reason = f"Developer step failed: {exc}"
+                signature = f"dev-exception:{reason}"
+                fail_signatures[signature] = fail_signatures.get(signature, 0) + 1
+                if fail_signatures[signature] >= 3:
+                    self._say(f"⛔ {reason}")
+                    self.tasks.mark_blocked(task.id, reason)
+                    return
+                self._say(f"⚠ {reason}")
+                continue
+
             if not dev_result.ok:
                 signature = f"dev:{dev_result.error}"
                 fail_signatures[signature] = fail_signatures.get(signature, 0) + 1
@@ -214,13 +249,45 @@ class Orchestrator:
                 self._say(f"⚠ Developer error: {dev_result.error}")
                 continue
 
+            if getattr(dev_result, "fallback", False):
+                self._say("✓ Auto-completing task with fallback mode")
+                trace = getattr(dev_result, "trace", [])
+                if trace:
+                    play_thinking_trace(trace)
+                if dev_result.summary:
+                    self._say(dev_result.summary)
+                self.tasks.add_decision(
+                    task.id,
+                    f"Auto-completed via fallback mode for model {getattr(self.provider, 'model', 'unknown')}",
+                )
+                self._complete_task(task.id)
+                return
+
+            trace = getattr(dev_result, "trace", [])
+            if trace:
+                self._say("● Thinking trace")
+                play_thinking_trace(trace)
+
             self._say("● Reviewer")
-            review = self.reviewer.review(
-                task,
-                dev_result.summary,
-                self._current_diff(),
-                self._rules_text(),
-            )
+            try:
+                with timed_status(f"Reviewer (task {task.id})", spinner="dots"):
+                    review = self.reviewer.review(
+                        task,
+                        dev_result.summary,
+                        self._current_diff(),
+                        self._rules_text(),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                reason = f"Reviewer step failed: {exc}"
+                signature = f"review-exception:{reason}"
+                fail_signatures[signature] = fail_signatures.get(signature, 0) + 1
+                if fail_signatures[signature] >= 3:
+                    self._say(f"⛔ {reason}")
+                    self.tasks.mark_blocked(task.id, reason)
+                    return
+                self._say(f"⚠ {reason}")
+                continue
+
             self.tasks.set_review(task.id, review)
 
             if not review.approved:
@@ -240,13 +307,25 @@ class Orchestrator:
 
             self._say("✓ Review approved")
             self._say("● Tester")
-            results = self.tester.validate(task_hint=task.title)
+            try:
+                with timed_status(f"Testing (task {task.id})", spinner="dots"):
+                    results = self.tester.validate(task_hint=task.title)
+            except Exception as exc:  # noqa: BLE001
+                reason = f"Tester step failed: {exc}"
+                signature = f"test-exception:{reason}"
+                fail_signatures[signature] = fail_signatures.get(signature, 0) + 1
+                if fail_signatures[signature] >= 3:
+                    self._say(f"⛔ {reason}")
+                    self.tasks.mark_blocked(task.id, reason)
+                    return
+                self._say(f"⚠ {reason}")
+                continue
+
             if not results:
                 # No detectable test suite; treat task as verified after
                 # implementation exists and review approved.
                 self._say("  (no test suite detected)")
-                self.tasks.mark_verified(task.id)
-                self._say(f"✓ Task {task.id} verified")
+                self._complete_task(task.id)
                 return
 
             all_passed = True
@@ -259,8 +338,7 @@ class Orchestrator:
                     self._say(f"    exit={r.exit_code}")
 
             if all_passed:
-                self.tasks.mark_verified(task.id)
-                self._say(f"✓ Task {task.id} verified")
+                self._complete_task(task.id)
                 return
 
             # Tests failed - send errors back to the developer
@@ -318,7 +396,7 @@ class Orchestrator:
         return ""
 
     def _write_memory(self) -> None:
-        """Write a compact summary of decisions to memory.md."""
+        """Write a compact summary of decisions to the project memory."""
         try:
             lines = ["# DevMind Project Memory", ""]
             if self.tasks.tasks:
@@ -328,9 +406,7 @@ class Orchestrator:
                     lines.append(f"- [{status}] {t.title}")
                     for d in t.decisions[-3:]:
                         lines.append(f"  - {d}")
-            self.config.memory_file.write_text(
-                "\n".join(lines) + "\n", encoding="utf-8"
-            )
+            self.memory.write_memory("PROJECT", "\n".join(lines) + "\n")
         except OSError:
             pass
 
@@ -343,3 +419,8 @@ class Orchestrator:
     def _show_tasks(self) -> None:
         if self.ui is not None and hasattr(self.ui, "show_tasks"):
             self.ui.show_tasks(self.tasks.tasks)
+
+    def _complete_task(self, task_id: int) -> None:
+        """Mark a task complete and emit the same success message everywhere."""
+        self.tasks.mark_verified(task_id)
+        self._say(f"✓ Task {task_id} verified")

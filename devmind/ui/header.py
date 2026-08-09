@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich import box
 from rich.panel import Panel
-from rich.table import Table
+from rich.text import Text
 
 from devmind.ui.console import console
 
@@ -18,22 +19,26 @@ def show_header(
     pull_command: str | None = None,
 ) -> None:
     """Render the DevMind startup panel."""
-    table = Table.grid(padding=(0, 1))
-    table.add_column(style="bold cyan", justify="right")
-    table.add_column(style="white")
-
-    table.add_row("Model", model)
-    table.add_row("Project", str(project_root))
-    table.add_row("Mode", mode.upper())
-    table.add_row("Provider", provider)
+    body = Text()
+    body.append("Model  ", style="bold cyan")
+    body.append(f"{model}\n")
+    body.append("Project  ", style="bold cyan")
+    body.append(f"{project_root}\n")
+    body.append("Mode  ", style="bold cyan")
+    body.append(f"{mode.upper()}\n")
+    body.append("Provider  ", style="bold cyan")
+    body.append(f"{provider}")
     if pull_command:
-        table.add_row("Pull", pull_command)
+        body.append("\n\n", style="dim")
+        body.append("Pull  ", style="bold cyan")
+        body.append(f"{pull_command}", style="white")
 
     panel = Panel(
-        table,
+        body,
         title="[bold magenta]DevMind[/bold magenta]",
-        subtitle="[dim]Local AI Coding Agent[/dim]",
+        subtitle="[dim]Local AI coding agent[/dim]",
         border_style="magenta",
-        padding=(1, 2),
+        padding=(0, 1),
+        box=box.ROUNDED,
     )
     console.print(panel)

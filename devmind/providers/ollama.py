@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import List, Optional
+import subprocess
+from typing import Callable, Iterable, List, Optional
 
 import httpx
 
@@ -28,10 +29,14 @@ class OllamaProvider(BaseProvider):
         base_url: str = "http://localhost:11434",
         model: str = "qwen3-coder:latest",
         timeout: float = 600.0,
+        num_ctx: Optional[int] = None,
+        num_predict: Optional[int] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.num_ctx = num_ctx
+        self.num_predict = num_predict
         self._client: Optional[httpx.Client] = None
 
     @property
@@ -68,26 +73,33 @@ class OllamaProvider(BaseProvider):
             "messages": [{"role": m.role, "content": m.content} for m in messages],
         }
         options = kwargs.get("options")
+        if options is None:
+            options = {}
+            if self.num_ctx is not None:
+                options["num_ctx"] = self.num_ctx
+            if self.num_predict is not None:
+                options["num_predict"] = self.num_predict
         if options:
             payload["options"] = options
 
         try:
-            resp = self.client.post("/api/chat", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+            data = self._chat_json(payload)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if status == 404:
-                raise ProviderError(
-                    f"Model '{model_name}' not installed. Install it with:\n\n    ollama pull {model_name}"
-                ) from exc
-            if status == 400:
+                self._pull_model(model_name)
+                try:
+                    data = self._chat_json(payload)
+                except httpx.HTTPStatusError as retry_exc:
+                    raise self._handle_http_status_error(model_name, retry_exc) from retry_exc
+            elif status == 400:
                 raise ProviderError(
                     f"Ollama rejected the request (400): {exc.response.text[:500]}"
                 ) from exc
-            raise ProviderError(
-                f"Ollama HTTP error {status}: {exc.response.text[:500]}"
-            ) from exc
+            else:
+                raise ProviderError(
+                    f"Ollama HTTP error {status}: {exc.response.text[:500]}"
+                ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(
                 f"Could not reach Ollama at {self.base_url}. Start it with:\n\n    ollama serve"
@@ -99,3 +111,125 @@ class OllamaProvider(BaseProvider):
         if not content:
             raise ProviderError("Empty response from Ollama")
         return ProviderResponse(content=content, raw=data)
+
+    def chat_stream(
+        self,
+        messages: List[ProviderMessage],
+        *,
+        model: Optional[str] = None,
+        think: bool = False,
+        on_thinking: Optional[Callable[[str], None]] = None,
+        on_content: Optional[Callable[[str], None]] = None,
+        on_tool_call: Optional[Callable[[dict], None]] = None,
+        **kwargs,
+    ) -> ProviderResponse:
+        """Stream chat chunks from Ollama and accumulate the final response."""
+        model_name = model or kwargs.get("model", self.model)
+        payload = {
+            "model": model_name,
+            "stream": True,
+            "think": think,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+        }
+        options = kwargs.get("options")
+        if options is None:
+            options = {}
+            if self.num_ctx is not None:
+                options["num_ctx"] = self.num_ctx
+            if self.num_predict is not None:
+                options["num_predict"] = self.num_predict
+        if options:
+            payload["options"] = options
+
+        thinking_parts: list[str] = []
+        content_parts: list[str] = []
+        raw_chunks: list[dict] = []
+
+        try:
+            with self.client.stream("POST", "/api/chat", json=payload) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line:
+                        continue
+                    chunk = json.loads(line)
+                    raw_chunks.append(chunk)
+                    message = chunk.get("message", {})
+                    thinking = message.get("thinking", "")
+                    content = message.get("content", "")
+                    tool_calls = message.get("tool_calls", []) or []
+                    if thinking:
+                        thinking_parts.append(thinking)
+                        if on_thinking:
+                            on_thinking(thinking)
+                    if content:
+                        content_parts.append(content)
+                        if on_content:
+                            on_content(content)
+                    for tool_call in tool_calls:
+                        if on_tool_call:
+                            on_tool_call(tool_call)
+        except httpx.HTTPStatusError as exc:
+            raise ProviderError(
+                f"Ollama HTTP error {exc.response.status_code}: {exc.response.text[:500]}"
+            ) from exc
+        except (json.JSONDecodeError, httpx.HTTPError) as exc:
+            raise ProviderError(f"Failed to stream response from Ollama: {exc}") from exc
+
+        content = "".join(content_parts).strip()
+        if not content:
+            raise ProviderError("Empty response from Ollama")
+        raw = {
+            "chunks": raw_chunks,
+            "thinking": "".join(thinking_parts),
+            "content": content,
+        }
+        return ProviderResponse(content=content, raw=raw)
+
+    def set_runtime_options(
+        self, *, num_ctx: Optional[int] = None, num_predict: Optional[int] = None
+    ) -> None:
+        if num_ctx is not None:
+            self.num_ctx = int(num_ctx)
+        if num_predict is not None:
+            self.num_predict = int(num_predict)
+
+    def _chat_json(self, payload: dict) -> dict:
+        resp = self.client.post("/api/chat", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    def _handle_http_status_error(self, model_name: str, exc: httpx.HTTPStatusError) -> ProviderError:
+        status = exc.response.status_code
+        if status == 404:
+            return ProviderError(
+                f"Model '{model_name}' is still unavailable after pull."
+            )
+        if status == 400:
+            return ProviderError(
+                f"Ollama rejected the request (400): {exc.response.text[:500]}"
+            )
+        return ProviderError(f"Ollama HTTP error {status}: {exc.response.text[:500]}")
+
+    def _pull_model(self, model_name: str) -> None:
+        """Pull a missing model once before retrying the chat request."""
+        try:
+            subprocess.run(
+                ["ollama", "pull", model_name],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=1800,
+            )
+        except FileNotFoundError as exc:
+            raise ProviderError(
+                "Could not find the Ollama CLI. Install Ollama and try again."
+            ) from exc
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or exc.stdout or "").strip()
+            raise ProviderError(
+                f"Failed to pull model '{model_name}'.\n\n{stderr[:1000]}"
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ProviderError(
+                f"Timed out while pulling model '{model_name}'. Try again after the pull finishes."
+            ) from exc

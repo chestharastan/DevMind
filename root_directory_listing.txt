@@ -1,0 +1,26 @@
+# Root-Level Directory Listing
+# Project structure overview for DevMind
+
+## Config Files (at project root)
+- pyproject.toml
+
+## Documentation (at project root)
+- README.md
+- .DEVMIND.md  # Note: dot-prefixed variant exists instead of DEVMIND.md
+
+## Source Code Entry Points (at project root)
+- agent.py
+
+## Main Package Folder: devmind/
+Subdirectories:
+- agents/     # Agent implementations and managers
+- core/       # Core functionality modules
+- providers/  # AI provider integrations
+- tools/      # Tool definitions and utilities
+- ui/         # User interface components
+
+Files in devmind package:
+- __init__.py
+- __main__.py
+- app.py
+- cli.py

@@ -84,6 +84,21 @@ def validate_tool_call(call: Dict[str, Any]) -> None:
     if not isinstance(args, dict):
         raise ToolError("Tool 'arguments' must be a JSON object")
 
+    # Normalize common legacy/near-miss argument names so small models
+    # do not get stuck on avoidable schema mismatches.
+    if tool == "search_files":
+        if "scope" in args and "path" not in args:
+            args["path"] = args.pop("scope")
+        if "query" in args and "pattern" not in args:
+            args["pattern"] = args.pop("query")
+    elif tool == "write_file" and "text" in args and "content" not in args:
+        args["content"] = args.pop("text")
+    elif tool == "edit_file":
+        if "old" in args and "search" not in args:
+            args["search"] = args.pop("old")
+        if "new" in args and "replace" not in args:
+            args["replace"] = args.pop("new")
+
     schema = TOOL_SCHEMAS[tool]
     for name, spec in schema["arguments"].items():
         if spec.get("required") and name not in args:
@@ -104,9 +119,26 @@ class ToolExecutor:
 
     def execute(self, call: Dict[str, Any]) -> Dict[str, Any]:
         """Validate and run a tool call; returns a structured result dict."""
-        validate_tool_call(call)
-        tool = call["tool"]
+        tool = call.get("tool")
         args = call.get("arguments", {})
+        try:
+            validate_tool_call(call)
+        except ToolError as exc:
+            if tool == "search_files":
+                from devmind.tools import filesystem
+
+                path = "."
+                if isinstance(args, dict):
+                    path = str(args.get("path") or args.get("scope") or ".")
+                fallback = filesystem.list_files(self.root, path=path)
+                if fallback.get("ok"):
+                    fallback["ok"] = True
+                    fallback["fallback"] = True
+                    fallback["warning"] = (
+                        f"search_files fallback used because the tool call was invalid: {exc}"
+                    )
+                    return fallback
+            return {"ok": False, "error": str(exc)}
 
         try:
             return self._dispatch(tool, args)

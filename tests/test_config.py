@@ -7,8 +7,10 @@ def test_default_config_uses_cwd(tmp_path):
     cfg = Config.load(tmp_path)
     assert cfg.project_root == tmp_path.resolve()
     assert cfg.model == "qwen3-coder:latest"
-    assert cfg.mode == Mode.SAFE
+    assert cfg.mode == Mode.AGENT
     assert cfg.max_task_retries == 5
+    assert cfg.model_num_ctx == 16384
+    assert cfg.model_num_predict == 2048
 
 
 def test_config_loads_from_file(tmp_path):
@@ -43,4 +45,4 @@ def test_mode_change_saved(tmp_path):
 def test_invalid_mode_rejected(tmp_path):
     cfg = Config.load(tmp_path)
     assert cfg.set_mode("destructive") is False
-    assert cfg.mode == Mode.SAFE
+    assert cfg.mode == Mode.AGENT

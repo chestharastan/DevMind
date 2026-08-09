@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import List
 
-from rich.table import Table
+from rich import box
+from rich.columns import Columns
+from rich.panel import Panel
+from rich.text import Text
 
 from devmind.core.task_manager import Task
 from devmind.ui.console import console
@@ -30,23 +33,53 @@ def show_tasks(tasks: List[Task]) -> None:
         console.print("[dim]No tasks yet.[/dim]")
         return
 
-    table = Table(box=None, show_header=False, padding=(0, 1))
-    table.add_column(style="bold")
-    table.add_column()
+    compact = len(tasks) > 5
+    panels = []
 
     for task in tasks:
         icon = status_icon(task)
-        label = task.title
+        title = Text()
+        title.append(f"{icon} {task.id}. ", style="bold")
+        title.append(task.title)
         if task.status == "blocked":
-            label = f"[red]{label} (blocked)[/red]"
+            title.append(" (blocked)", style="red")
         elif task.verified:
-            label = f"[green]{label}[/green]"
-        table.add_row(f"{icon} {task.id}.", label)
+            title.stylize("green")
 
-    console.print(table)
+        details = Text()
+        details.append(f"status: {task.status}\n", style="dim")
+        details.append(f"attempts: {task.attempts}", style="dim")
+        if task.error:
+            details.append(f"\n{task.error}", style="red")
+
+        border = "green" if task.verified else "cyan"
+        if task.status == "in_progress":
+            border = "bright_cyan"
+        elif task.status == "blocked":
+            border = "red"
+
+        panel = Panel(
+            details,
+            title=title,
+            border_style=border,
+            box=box.ROUNDED,
+            padding=(0, 1),
+        )
+        if task.status == "in_progress":
+            panel.subtitle = "[bold cyan]working[/bold cyan]"
+        panels.append(panel)
+
+    if compact:
+        console.print(Columns(panels, equal=True, expand=True))
+    else:
+        for panel in panels:
+            console.print(panel)
 
 
 def show_status_line(tasks: List[Task]) -> str:
     verified = sum(1 for t in tasks if t.verified)
     total = len(tasks)
+    active = next((t for t in tasks if t.status == "in_progress"), None)
+    if active:
+        return f"Tasks: {verified}/{total} verified - working on {active.id}"
     return f"Tasks: {verified}/{total} verified"

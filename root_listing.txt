@@ -1,0 +1,60 @@
+# Root-Level Directory Listing
+# Generated for DevMind Project
+
+## Config Files (at project root)
+- pyproject.toml
+
+## Documentation (at project root)
+- README.md
+- DEVMIND.md
+
+## Source Code Entry Points (at project root)
+- agent.py
+
+## Main Package Folder
+- devmind/
+  - agents/
+    - __init__.py
+    - developer.py
+    - manager.py
+    - planner.py
+    - reviewer.py
+    - router.py
+  - core/
+    - __init__.py
+    - config.py
+    - memory.py
+    - orchestrator.py
+    - session.py
+    - task_manager.py
+  - providers/
+    - __init__.py
+    - base.py
+    - ollama.py
+  - tools/
+    - __init__.py
+    - filesystem.py
+    - git.py
+    - path_guard.py
+    - search.py
+    - shell.py
+    - tester.py
+  - ui/
+    - __init__.py
+    - console.py
+    - header.py
+    - tasks.py
+- devmind/__main__.py
+- devmind/app.py
+- devmind/cli.py
+
+## Other Top-Level Directories (at project root)
+- .ai/           # AI tooling directory
+- .aider.tags.cache.v4/  # Cache for aider tags
+- .devmind/      # Additional package folder
+- .git/          # Git version control
+- .pytest_cache/ # Pytest cache
+- .venv/         # Virtual environment (hidden)
+- devmind.egg-info/   # Build artifacts (hidden from distribution)
+- project/       # Project directory
+- tests/         # Test suite

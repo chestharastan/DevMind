@@ -8,6 +8,7 @@ from pathlib import Path
 import typer
 
 from devmind.core.config import Config
+from devmind.core.memory import MemoryManager
 from devmind.providers import create_provider
 from devmind.providers.base import ProviderError
 from devmind.ui import console
@@ -17,6 +18,8 @@ app = typer.Typer(
     help="DevMind - Local AI coding agent CLI.",
     add_completion=False,
 )
+memory_app = typer.Typer(help="Project memory commands.")
+app.add_typer(memory_app, name="memory")
 
 
 def _load_config(debug: bool = False) -> Config:
@@ -29,6 +32,10 @@ def _load_config(debug: bool = False) -> Config:
 
 def _create_provider_from_config(cfg: Config):
     return create_provider(cfg.provider, model=cfg.model)
+
+
+def _memory_manager() -> MemoryManager:
+    return MemoryManager(Path.cwd().resolve())
 
 
 @app.callback(invoke_without_command=True)
@@ -91,6 +98,102 @@ def init() -> None:
         console.info("DEVMIND.md already exists - not overwriting.")
 
     console.success(f"DevMind initialized in {root}")
+
+
+@memory_app.callback(invoke_without_command=True)
+def memory_root() -> None:
+    mm = _memory_manager()
+    notes = mm.list_memory()
+    console.info(f"Memory root: {mm.devmind_dir / 'memory'}")
+    console.info(f"Notes: {len(notes)}")
+    if notes:
+        console.info("\n".join(f"- {note}" for note in notes))
+
+
+@memory_app.command("init")
+def memory_init() -> None:
+    mm = _memory_manager()
+    created = mm.init()
+    if created:
+        for path in created:
+            console.success(f"Created {path}")
+    else:
+        console.info("Memory already initialized.")
+
+
+@memory_app.command("list")
+def memory_list() -> None:
+    mm = _memory_manager()
+    notes = mm.list_memory()
+    if not notes:
+        console.info("No memory notes found.")
+        return
+    for note in notes:
+        console.info(note)
+
+
+@memory_app.command("search")
+def memory_search(query: str = typer.Argument(..., help="Search query")) -> None:
+    mm = _memory_manager()
+    results = mm.search_memory(query)
+    if not results:
+        console.info("No matches found.")
+        return
+    for i, result in enumerate(results, start=1):
+        console.info(f"{i}. {result.path}")
+        console.info(f"   {result.preview}")
+
+
+@memory_app.command("show")
+def memory_show(name: str = typer.Argument(..., help="Note name")) -> None:
+    mm = _memory_manager()
+    try:
+        console.print(mm.read_memory(name))
+    except OSError as exc:
+        console.error(str(exc))
+
+
+@app.command()
+def remember(fact: str = typer.Argument(..., help="Project fact to remember")) -> None:
+    mm = _memory_manager()
+    path = mm.remember(fact)
+    console.success(f"Stored in {path}")
+
+
+@app.command()
+def model(
+    num_ctx: int = typer.Option(
+        None, "--num-ctx", help="Override Ollama context window size."
+    ),
+    num_predict: int = typer.Option(
+        None, "--num-predict", help="Override Ollama generation length."
+    ),
+) -> None:
+    """Show or update model runtime settings."""
+    cfg = _load_config()
+    if num_ctx is None and num_predict is None:
+        console.info(f"Model: {cfg.model}")
+        console.info(f"num_ctx: {cfg.model_num_ctx}")
+        console.info(f"num_predict: {cfg.model_num_predict}")
+        return
+
+    cfg.set_model_runtime(num_ctx=num_ctx, num_predict=num_predict)
+    console.success(
+        f"Updated model runtime settings: num_ctx={cfg.model_num_ctx}, num_predict={cfg.model_num_predict}"
+    )
+
+
+@app.command()
+def config() -> None:
+    """Show the current DevMind configuration."""
+    cfg = _load_config()
+    console.info(f"Provider:          {cfg.provider}")
+    console.info(f"Model:             {cfg.model}")
+    console.info(f"Mode:              {cfg.mode.value.upper()}")
+    console.info(f"Max task retries:  {cfg.max_task_retries}")
+    console.info(f"Model num_ctx:     {cfg.model_num_ctx}")
+    console.info(f"Model num_predict: {cfg.model_num_predict}")
+    console.info(f"Debug:             {cfg.debug}")
 
 
 def _check_ollama(cfg: Config) -> bool:

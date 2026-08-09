@@ -57,17 +57,18 @@ Output format (JSON only):
 
     def plan(self, request: str, context: str) -> List[Task]:
         """Plan tasks for the request. Returns a list of Task objects."""
-        user_prompt = f"""User request:
-{request}
+        if self._should_use_fallback():
+            fallback = self._fallback_plan(request)
+            if fallback:
+                return fallback
 
-Project context:
-{context}
-
-Create a task plan for this request."""
+        user_prompt = self._build_prompt(request, context)
         last_error = ""
         for _ in range(self.max_retries):
             try:
                 raw = self.provider.chat_text(self.SYSTEM_PROMPT, user_prompt)
+                if not raw.strip():
+                    raise ProviderError("Empty response from model")
                 tasks = self._parse(raw)
                 if tasks:
                     return tasks
@@ -75,26 +76,12 @@ Create a task plan for this request."""
             except (ProviderError, ValidationError, json.JSONDecodeError) as exc:
                 last_error = str(exc)
 
-            user_prompt = f"""Your previous output was invalid.
+            user_prompt = self._repair_prompt(request, last_error, context)
 
-Error: {last_error}
-
-Remember: return ONLY valid JSON matching this exact schema:
-{{
-  "tasks": [
-    {{
-      "id": 1,
-      "title": "Short task title",
-      "description": "Detailed description"
-    }}
-  ]
-}}
-
-User request:
-{request}
-
-Project context:
-{context}"""
+        if "Empty response" in last_error or self._should_use_fallback():
+            fallback = self._fallback_plan(request)
+            if fallback:
+                return fallback
 
         raise PlannerError(f"Planner failed after {self.max_retries} attempts: {last_error}")
 
@@ -120,3 +107,43 @@ Project context:
             t.setdefault("verified", False)
             tasks.append(Task(**t))
         return tasks
+
+    def _build_prompt(self, request: str, context: str) -> str:
+        context = context[:5000]
+        return f"""User request:
+{request}
+
+Relevant context:
+{context}
+
+Return a short JSON task plan."""
+
+    def _repair_prompt(self, request: str, last_error: str, context: str) -> str:
+        context = context[:3000]
+        return f"""Invalid output.
+
+Error: {last_error}
+
+Return ONLY JSON:
+{{"tasks":[{{"id":1,"title":"...","description":"..."}}]}}
+
+Request:
+{request}
+
+Context:
+{context}"""
+
+    def _fallback_plan(self, request: str) -> List[Task]:
+        """Produce a minimal deterministic plan when the model cannot."""
+        title = request.strip().splitlines()[0][:80] or "Implement request"
+        return [
+            Task(
+                id=1,
+                title=title if len(title) >= 8 else "Plan implementation",
+                description="Inspect the request, identify the required files, implement the change, and verify it with tests.",
+            )
+        ]
+
+    def _should_use_fallback(self) -> bool:
+        model = str(getattr(self.provider, "model", "")).lower()
+        return any(token in model for token in ("0.8b", "1b", "small", "tiny"))

@@ -5,18 +5,19 @@ from __future__ import annotations
 import signal
 from typing import List, Optional
 
-from prompt_toolkit import PromptSession
-from prompt_toolkit.completion import Completer, Completion
-from prompt_toolkit.shortcuts import CompleteStyle
-from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit import Application, PromptSession
 from prompt_toolkit.application.current import get_app
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import InMemoryHistory
-
-from prompt_toolkit import Application
-from prompt_toolkit.layout import Layout
-from prompt_toolkit.layout.containers import Window, HSplit
-from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import Layout
+from prompt_toolkit.layout.containers import HSplit, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.shortcuts import CompleteStyle
+from prompt_toolkit.styles import Style
+from prompt_toolkit.widgets import Frame, TextArea
 
 from devmind.core.config import Config
 from devmind.core.orchestrator import Orchestrator
@@ -25,7 +26,7 @@ from devmind.providers.base import BaseProvider, ProviderError
 from devmind.ui import console
 from devmind.ui.header import show_header
 from devmind.ui.tasks import show_tasks
-from prompt_toolkit.key_binding import KeyBindings
+
 
 class SlashCommandCompleter(Completer):
     """Complete slash commands in a horizontal menu."""
@@ -76,12 +77,26 @@ class DevMindApp:
         """Keep the live provider aligned with the current config."""
         if hasattr(self.provider, "model"):
             self.provider.model = self.config.model
+        if hasattr(self.provider, "set_runtime_options"):
+            self.provider.set_runtime_options(
+                num_ctx=self.config.model_num_ctx,
+                num_predict=self.config.model_num_predict,
+            )
 
     def _pull_command(self) -> str:
         return f"ollama pull {self.config.model}"
 
     def _slash_commands(self) -> List[str]:
-        return ["/help", "/status", "/tasks", "/model", "/mode", "/config", "/clear", "/exit"]
+        return [
+            "/help",
+            "/status",
+            "/tasks",
+            "/model",
+            "/mode",
+            "/config",
+            "/clear",
+            "/exit",
+        ]
 
     def _slash_help_line(self) -> str:
         return "  ".join(self._slash_commands())
@@ -92,7 +107,9 @@ class DevMindApp:
         except Exception:  # noqa: BLE001
             text = ""
         if text.startswith("/"):
-            return FormattedText([("class:bottom-toolbar", f"Commands: {self._slash_help_line()}")])
+            return FormattedText(
+                [("class:bottom-toolbar", f"Commands: {self._slash_help_line()}")]
+            )
         return ""
 
     def _create_session(self) -> PromptSession:
@@ -102,7 +119,100 @@ class DevMindApp:
             complete_while_typing=True,
             complete_style=CompleteStyle.MULTI_COLUMN,
             bottom_toolbar=self._bottom_toolbar,
+            key_bindings=self._prompt_key_bindings(),
         )
+
+    def _prompt_key_bindings(self) -> KeyBindings:
+        kb = KeyBindings()
+
+        @kb.add("escape", eager=True)
+        def _escape(event):
+            event.app.exit(exception=KeyboardInterrupt())
+
+        return kb
+
+    def _boxed_prompt(self) -> str:
+        """Prompt inside a framed input box for a more polished CLI feel."""
+        completer = SlashCommandCompleter(self._slash_commands())
+        app_ref: dict[str, Optional[Application]] = {"app": None}
+
+        input_area = TextArea(
+            height=3,
+            multiline=False,
+            wrap_lines=False,
+            completer=completer,
+            complete_while_typing=True,
+            history=self.history,
+        )
+
+        kb = KeyBindings()
+
+        def _submit(buffer) -> bool:
+            if app_ref["app"] is not None:
+                app_ref["app"].exit(result=buffer.text)
+            return True
+
+        input_area.accept_handler = _submit
+
+        def _toolbar_text():
+            try:
+                text = get_app().current_buffer.text
+            except Exception:  # noqa: BLE001
+                text = ""
+            if text.startswith("/"):
+                return FormattedText(
+                    [("class:toolbar", f"Commands  {self._slash_help_line()}")]
+                )
+            return FormattedText([("class:toolbar", "Type / to open commands")])
+
+        @kb.add("escape", eager=True)
+        def _escape(event):
+            event.app.exit(exception=KeyboardInterrupt())
+
+        @kb.add("c-c")
+        def _cancel(event):
+            event.app.exit(exception=KeyboardInterrupt())
+
+        @kb.add("c-d")
+        def _eof(event):
+            event.app.exit(exception=EOFError())
+
+        style = Style.from_dict(
+            {
+                "frame.border": "fg:ansicyan",
+                "frame.label": "bold fg:ansicyan",
+                "toolbar": "fg:ansibrightblack",
+                "textarea": "bg:#111111 #f3f4f6",
+            }
+        )
+
+        app = Application(
+            layout=Layout(
+                HSplit(
+                    [
+                        Frame(
+                            input_area,
+                            title="Ask DevMind",
+                            style="class:frame",
+                        ),
+                        Window(
+                            height=1,
+                            content=FormattedTextControl(_toolbar_text),
+                        ),
+                        CompletionsMenu(),
+                    ]
+                )
+            ),
+            key_bindings=kb,
+            style=style,
+            full_screen=False,
+        )
+        app_ref["app"] = app
+
+        result = app.run()
+        if result is None:
+            raise EOFError()
+        return result
 
     # -- main loop ----------------------------------------------------------
 
@@ -128,10 +238,18 @@ class DevMindApp:
 
         while True:
             try:
-                text = self.session.prompt("> ")
-            except (KeyboardInterrupt, EOFError):
+                if isinstance(self.session, PromptSession):
+                    text = self._boxed_prompt()
+                else:
+                    text = self.session.prompt("> ")
+            except EOFError:
                 console.info("Bye!")
                 break
+            except KeyboardInterrupt:
+                if self._generating and self.orchestrator:
+                    self.orchestrator.cancel()
+                console.warning("Cancelled.")
+                continue
 
             text = text.strip()
             if not text:
@@ -148,6 +266,11 @@ class DevMindApp:
 
             self._run_request(text)
 
+    def _handle_sigint(self, signum, frame):
+        if self._generating and self.orchestrator:
+            self.orchestrator.cancel()
+        raise KeyboardInterrupt
+
     # -- request handling ----------------------------------------------------
 
     def _run_request(self, request: str) -> None:
@@ -160,6 +283,9 @@ class DevMindApp:
                 console.show_tree_answer(result["answer"])
             else:
                 console.success(f"✓ {result['verified']}/{result['total']} completed")
+                summary = result.get("summary", "").strip()
+                if summary:
+                    console.info(summary)
         except ProviderError as exc:
             console.error(str(exc))
         except KeyboardInterrupt:
@@ -238,9 +364,11 @@ class DevMindApp:
 
     def _show_model_cmd(self, arg: str) -> None:
         if arg:
-            self.config.set_model(arg)
+            if self._apply_model_setting(arg):
+                console.success(f"Model set to {self.config.model}")
+            else:
+                console.warning("Model change cancelled.")
             self._sync_provider_model()
-            console.success(f"Model set to {self.config.model}")
             return
 
         try:
@@ -253,42 +381,25 @@ class DevMindApp:
             console.info("No installed models found.")
             return
 
-        selected_idx = (
-            models.index(self.config.model)
-            if self.config.model in models
-            else 0
-        )
+        selected_idx = models.index(self.config.model) if self.config.model in models else 0
 
         kb = KeyBindings()
+        runtime_mode = {"active": False}
 
         def get_model_text():
-            lines = [
-                ("class:title", "Installed models:\n\n")
-            ]
+            lines = [("class:title", "Installed models:\n\n")]
 
             for i, model in enumerate(models):
                 if i == selected_idx:
-                    lines.append(
-                        (
-                            "class:selected",
-                            f"{i + 1}. {model} *\n"
-                        )
-                    )
+                    lines.append(("class:selected", f"{i + 1}. {model} *\n"))
                 else:
-                    lines.append(
-                        (
-                            "class:normal",
-                            f"{i + 1}. {model}\n"
-                        )
-                    )
-
+                    lines.append(("class:normal", f"{i + 1}. {model}\n"))
             lines.append(
                 (
                     "class:help",
-                    "\n↑/↓ change model    Enter select    Esc cancel"
+                    "\n↑/↓ change model    Enter select    r runtime settings    Esc cancel",
                 )
             )
-
             return FormattedText(lines)
 
         control = FormattedTextControl(get_model_text)
@@ -301,63 +412,57 @@ class DevMindApp:
         @kb.add("up")
         def _up(event):
             nonlocal selected_idx
-
-            selected_idx = (
-                selected_idx - 1
-            ) % len(models)
-
+            selected_idx = (selected_idx - 1) % len(models)
             event.app.invalidate()
 
         @kb.add("down")
         def _down(event):
             nonlocal selected_idx
-
-            selected_idx = (
-                selected_idx + 1
-            ) % len(models)
-
+            selected_idx = (selected_idx + 1) % len(models)
             event.app.invalidate()
 
         @kb.add("enter")
         def _enter(event):
-            event.app.exit(result=models[selected_idx])
+            event.app.exit(result=("model", models[selected_idx]))
+
+        @kb.add("r")
+        def _runtime(event):
+            runtime_mode["active"] = True
+            event.app.exit(result=("runtime", None))
 
         @kb.add("escape")
         @kb.add("c-c")
         def _cancel(event):
-            event.app.exit(result=None)
+            event.app.exit(result=(None, None))
 
-        from prompt_toolkit.styles import Style
-
-        style = Style.from_dict({
-            "title": "bold",
-            "selected": "bold fg:ansicyan",
-            "normal": "",
-            "help": "fg:ansibrightblack",
-        })
+        style = Style.from_dict(
+            {
+                "title": "bold",
+                "selected": "bold fg:ansicyan",
+                "normal": "",
+                "help": "fg:ansibrightblack",
+            }
+        )
 
         app = Application(
-            layout=Layout(
-                HSplit([
-                    window,
-                ])
-            ),
+            layout=Layout(HSplit([window])),
             key_bindings=kb,
             full_screen=False,
             style=style,
         )
 
-        selected = app.run()
+        action, selected = app.run()
 
-        if selected is None:
+        if action is None:
+            return
+
+        if action == "runtime":
+            self._edit_runtime_settings()
             return
 
         self.config.set_model(selected)
         self._sync_provider_model()
-
-        console.success(
-            f"Model set to {self.config.model}"
-        )
+        console.success(f"Model set to {self.config.model}")
 
     def _show_mode_cmd(self, arg: str) -> None:
         if arg:
@@ -368,25 +473,60 @@ class DevMindApp:
             return
 
         console.info(f"Current mode: {self.config.mode.value.upper()}")
-        console.info("Modes: plan (read-only), safe (default), agent (more commands)")
+        console.info("Modes: plan (read-only), agent (default full access), safe (restricted)")
 
     def _show_config(self) -> None:
         console.info(f"Provider:          {self.config.provider}")
         console.info(f"Model:             {self.config.model}")
         console.info(f"Mode:              {self.config.mode.value.upper()}")
         console.info(f"Max task retries:  {self.config.max_task_retries}")
+        console.info(f"Model num_ctx:     {self.config.model_num_ctx}")
+        console.info(f"Model num_predict: {self.config.model_num_predict}")
         console.info(f"Debug:             {self.config.debug}")
+
+    def _apply_model_setting(self, model: str) -> bool:
+        if not model.strip():
+            return False
+        self.config.set_model(model)
+        self._sync_provider_model()
+        return True
+
+    def _edit_runtime_settings(self) -> None:
+        current_ctx = str(self.config.model_num_ctx)
+        current_predict = str(self.config.model_num_predict)
+
+        ctx_value = self._prompt_for_value(
+            "Model context window (num_ctx)", current_ctx
+        )
+        predict_value = self._prompt_for_value(
+            "Model max output tokens (num_predict)", current_predict
+        )
+
+        if ctx_value is None and predict_value is None:
+            console.info("Runtime settings unchanged.")
+            return
+
+        try:
+            self.config.set_model_runtime(
+                num_ctx=int(ctx_value) if ctx_value is not None else None,
+                num_predict=int(predict_value) if predict_value is not None else None,
+            )
+            self._sync_provider_model()
+            console.success(
+                f"Updated runtime settings: num_ctx={self.config.model_num_ctx}, num_predict={self.config.model_num_predict}"
+            )
+        except ValueError:
+            console.error("Runtime settings must be numbers.")
+
+    def _prompt_for_value(self, label: str, current: str) -> Optional[str]:
+        session = PromptSession(history=self.history)
+        try:
+            value = session.prompt(f"{label} [{current}]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        return value or current
 
     # -- signal handling --------------------------------------------------------
 
     def _install_signal_handlers(self) -> None:
-        def handler(signum, frame):
-            if self._generating:
-                console.warning("\nCancelling current operation...")
-                if self.orchestrator:
-                    self.orchestrator.cancel()
-            else:
-                console.info("\nBye!")
-                raise SystemExit(0)
-
-        signal.signal(signal.SIGINT, handler)
+        signal.signal(signal.SIGINT, self._handle_sigint)

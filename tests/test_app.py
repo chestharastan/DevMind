@@ -23,6 +23,19 @@ class FakeProvider(BaseProvider):
         return ["qwen-pro:latest", "qwen2.5-coder:14b"]
 
 
+class PromptScript:
+    def __init__(self, events):
+        self.events = list(events)
+        self.calls = 0
+
+    def prompt(self, prompt_text):
+        self.calls += 1
+        event = self.events.pop(0)
+        if isinstance(event, BaseException):
+            raise event
+        return event
+
+
 def test_model_command_updates_live_provider(tmp_path):
     cfg = Config.load(tmp_path)
     provider = FakeProvider(model="qwen3-coder:latest")
@@ -43,3 +56,19 @@ def test_slash_completer_returns_commands():
     assert any(c.text == "/help" for c in completions)
     assert any(c.text == "/status" for c in completions)
     assert all(c.text.startswith("/") for c in completions)
+
+
+def test_prompt_interrupt_returns_to_prompt(tmp_path):
+    cfg = Config.load(tmp_path)
+    provider = FakeProvider()
+    app = DevMindApp(cfg, provider)
+    app.session = PromptScript([KeyboardInterrupt(), EOFError()])
+    app._install_signal_handlers = lambda: None
+
+    requests = []
+    app._run_request = lambda request: requests.append(request)
+
+    app.run()
+
+    assert app.session.calls == 2
+    assert requests == []

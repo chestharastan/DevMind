@@ -62,8 +62,7 @@ devmind "fix the failing tests"
 Three modes control what the agent may do:
 
 - **PLAN** — read files, search, git status/diff only. No writes.
-- **SAFE** (default) — read/write project files, run tests/builds. Dangerous commands blocked.
-- **AGENT** — more commands allowed. Destructive operations still require confirmation.
+- **AGENT** (default) — read/write project files, run tests/builds. Dangerous commands still require confirmation.
 
 ## Project Rules
 

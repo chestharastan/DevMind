@@ -1,0 +1,55 @@
+# DevMind Package Structure
+# Generated text representation of devmind/
+
+devmind/
+├── __init__.py          # Root package init
+├── app.py               # Application entry point
+├── cli.py               # Command-line interface
+└── __main__.py          # Module execution entry point
+
+# Subpackages:
+
+## agents/ (Agent modules)
+devmind/
+└── agents/
+    ├── __init__.py      # Agents package init
+    ├── developer.py     # Developer agent implementation
+    ├── manager.py       # Agent manager
+    ├── planner.py       # Planning agent
+    ├── reviewer.py      # Reviewer agent
+    └── router.py        # Router agent
+
+## core/ (Core functionality)
+devmind/
+└── core/
+    ├── __init__.py     # Core package init
+    ├── config.py        # Configuration management
+    ├── memory.py        # Memory system
+    ├── orchestrator.py  # Orchestration logic
+    └── task_manager.py  # Task management
+
+## providers/ (Provider implementations)
+devmind/
+└── providers/
+    ├── __init__.py     # Providers package init
+    ├── base.py         # Base provider interface
+    └── ollama.py       # Ollama provider implementation
+
+## tools/ (Utility tools)
+devmind/
+└── tools/
+    ├── __init__.py     # Tools package init
+    ├── filesystem.py   # File system operations
+    ├── git.py          # Git integration
+    ├── path_guard.py   # Path safety utilities
+    ├── search.py       # Search functionality
+    ├── shell.py        # Shell command execution
+    └── tester.py       # Testing utilities
+
+## ui/ (User interface components)
+devmind/
+└── ui/
+    ├── __init__.py     # UI package init
+    ├── console.py      # Console output handler
+    ├── header.py       # Header display component
+    └── tasks.py        # Task display component
